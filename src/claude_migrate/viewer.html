@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Chat Archive</title>
+<style>
+  :root { --navy:#1F3864; --blue:#2E74B5; --line:#D9D9D9; --muted:#666; --bg2:#F3F6FA; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Calibri, "Segoe UI", Arial, sans-serif; font-size:15px; color:#222; background:#fff; }
+  header { background:var(--navy); color:#fff; padding:10px 16px; display:flex; align-items:center; gap:16px; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .stats { font-size:13px; opacity:.85; }
+  header button, header label.btn { margin-left:auto; }
+  button, label.btn { font:inherit; font-size:13px; background:#fff; color:var(--navy); border:1px solid var(--line); padding:4px 10px; border-radius:3px; cursor:pointer; }
+  button:hover, label.btn:hover { background:var(--bg2); }
+  #app { display:flex; height:calc(100vh - 46px); }
+  #side { width:340px; border-right:1px solid var(--line); display:flex; flex-direction:column; }
+  #filters { padding:10px; border-bottom:1px solid var(--line); display:flex; flex-direction:column; gap:6px; }
+  #filters input, #filters select { font:inherit; padding:5px 7px; border:1px solid var(--line); border-radius:3px; width:100%; }
+  #count { font-size:12px; color:var(--muted); }
+  #list { overflow-y:auto; flex:1; }
+  .item { padding:8px 12px; border-bottom:1px solid #eee; cursor:pointer; }
+  .item:hover { background:var(--bg2); }
+  .item.active { background:#DEEAF6; border-left:3px solid var(--blue); padding-left:9px; }
+  .item .t { font-weight:600; color:var(--navy); }
+  .item .m { font-size:12px; color:var(--muted); margin-top:2px; }
+  #main { flex:1; overflow-y:auto; padding:18px 28px; }
+  #main h2 { color:var(--navy); margin:0 0 4px; }
+  .meta { color:var(--muted); font-size:13px; margin-bottom:10px; }
+  .toolbar { margin-bottom:14px; display:flex; gap:8px; flex-wrap:wrap; }
+  .msg { border:1px solid var(--line); border-radius:4px; margin:0 0 12px; }
+  .msg .who { background:var(--bg2); padding:5px 10px; font-weight:600; font-size:13px; color:var(--navy); border-bottom:1px solid var(--line); }
+  .msg.human .who { background:#EAF1FB; }
+  .msg .who span { font-weight:normal; color:var(--muted); margin-left:8px; }
+  .msg .body { padding:6px 12px; line-height:1.45; overflow-x:auto; }
+  pre { background:#F7F7F7; border:1px solid #E5E5E5; padding:8px; overflow-x:auto; font-size:13px; }
+  code { font-family: Consolas, "Courier New", monospace; font-size:13px; }
+  p code, li code { background:#F2F2F2; padding:0 3px; }
+  details { margin:6px 0; } summary { cursor:pointer; color:var(--blue); font-size:13px; }
+  table.md { border-collapse:collapse; margin:6px 0; } table.md td, table.md th { border:1px solid var(--line); padding:3px 7px; }
+  mark { background:#FFE699; }
+  #drop { max-width:640px; margin:60px auto; border:2px dashed var(--line); padding:40px; text-align:center; color:var(--muted); }
+  #drop.over { border-color:var(--blue); background:var(--bg2); }
+  .proj-box { border:1px solid var(--line); padding:10px 14px; margin-bottom:14px; background:#FAFAFA; }
+  @media (max-width: 800px) { #app { flex-direction:column; height:auto; } #side { width:auto; height:45vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Claude Chat Archive</h1>
+  <span class="stats" id="stats"></span>
+  <label class="btn">Open export…<input type="file" id="file" accept=".zip,.json" hidden></label>
+</header>
+<div id="app">
+  <aside id="side">
+    <div id="filters">
+      <input id="q" type="search" placeholder="Search titles and messages…">
+      <select id="proj"><option value="">All chats</option></select>
+      <div id="count"></div>
+      <div id="selbar" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button id="sel20" title="Tick the 20 most recent chats">Pick last 20</button>
+        <button id="selnone">Clear</button>
+        <button id="seldl" title="Save ids.txt for: claude-migrate kit EXPORT --ids-file ids.txt">Save selection (<span id="selcount">0</span>)</button>
+      </div>
+    </div>
+    <div id="list"></div>
+  </aside>
+  <main id="main">
+    <div id="drop">
+      <p><b>Drop your Claude export here</b> (the .zip, or conversations.json).</p>
+      <p>Everything stays in this browser tab. Nothing is uploaded.</p>
+    </div>
+  </main>
+</div>
+
+<!-- The CLI replaces the contents of this tag with archive data. Leave it empty for drag-and-drop use. -->
+<script id="archive-data" type="application/json">null</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+"use strict";
+let DATA = null, current = null, filtered = [];
+const SELECTED = new Set();
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const day = s => (s || "").slice(0, 10);
+const LABEL = { human: "You", assistant: "Claude" };
+
+/* ---------- export parsing (mirrors src/claude_migrate/export.py) ---------- */
+function str(v) { return typeof v === "string" ? v : (v == null ? "" : String(v)); }
+function block(c) {
+  const t = c.type || "";
+  if (t === "text") return { kind: "text", text: str(c.text) };
+  if (t === "thinking") return { kind: "thinking", text: str(c.thinking || c.text) };
+  if (t === "tool_use") return { kind: "tool_use", name: str(c.name), text: c.input != null ? JSON.stringify(c.input, null, 2) : "" };
+  if (t === "tool_result") {
+    let x = c.content;
+    if (Array.isArray(x)) x = x.map(i => typeof i === "object" && i ? str(i.text || i.title || i.url || JSON.stringify(i)) : str(i)).filter(Boolean).join("\n");
+    return { kind: "tool_result", name: str(c.name), text: str(x) };
+  }
+  let x = c.text || c.content || ""; if (typeof x !== "string") x = JSON.stringify(x);
+  return { kind: t || "unknown", text: x };
+}
+function message(m) {
+  let blocks = Array.isArray(m.content) ? m.content.filter(c => c && typeof c === "object").map(block) : [];
+  if (!blocks.some(b => b.kind === "text" && b.text.trim()) && str(m.text).trim())
+    blocks = blocks.filter(b => b.kind !== "text").concat([{ kind: "text", text: str(m.text) }]);
+  return {
+    sender: str(m.sender || m.role || "unknown"), created_at: str(m.created_at), blocks,
+    attachments: (m.attachments || []).filter(Boolean).map(a => ({ name: str(a.file_name || a.name || "attachment"), content: str(a.extracted_content) })),
+    files: (m.files || m.files_v2 || []).filter(Boolean).map(f => str(f.file_name || f.name || "file")),
+  };
+}
+function normalise(files) {
+  const convs = files["conversations.json"] || [], projs = files["projects.json"] || [];
+  const projects = projs.map(p => ({
+    uuid: str(p.uuid), name: str(p.name) || "(untitled project)",
+    instructions: str(p.prompt_template || p.instructions || p.custom_instructions),
+    docs: (p.docs || p.files || []).map(d => ({ filename: str(d.filename || d.file_name || d.name || "doc.txt"), content: str(d.content || d.extracted_content) })),
+  }));
+  const byId = Object.fromEntries(projects.map(p => [p.uuid, p.name]));
+  const conversations = convs.map(c => {
+    const pid = c.project_uuid || (c.project && c.project.uuid) || "";
+    const messages = (c.chat_messages || c.messages || []).map(message).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return { uuid: str(c.uuid), title: str(c.name).trim() || "(untitled chat)", created_at: str(c.created_at),
+             updated_at: str(c.updated_at || c.created_at), project: byId[pid] || null, summary: str(c.summary), messages };
+  }).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  let memory = "";
+  const mem = files["memories.json"];
+  if (mem) { const arr = Array.isArray(mem) ? mem : [mem];
+    memory = arr.map(x => typeof x === "string" ? x : str(x && (x.conversations_memory || x.memory || x.content))).filter(Boolean).join("\n\n"); }
+  return { conversations, projects, memory };
+}
+async function loadFile(file) {
+  const files = {};
+  if (file.name.toLowerCase().endsWith(".zip")) {
+    if (!window.JSZip) { alert("Opening a .zip needs an internet connection (JSZip). Unzip it and open conversations.json instead."); return; }
+    const zip = await JSZip.loadAsync(file);
+    for (const [path, entry] of Object.entries(zip.files)) {
+      if (!entry.dir && path.toLowerCase().endsWith(".json")) files[path.split("/").pop().toLowerCase()] = JSON.parse(await entry.async("string"));
+    }
+  } else {
+    const parsed = JSON.parse(await file.text());
+    files[file.name.toLowerCase().includes("project") ? "projects.json" : "conversations.json"] = parsed;
+  }
+  start(normalise(files));
+}
+
+/* ---------- tiny Markdown renderer (offline, no dependencies) ---------- */
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function md(src) {
+  const lines = String(src || "").replace(/\r/g, "").split("\n"); let html = "", i = 0;
+  while (i < lines.length) {
+    const L = lines[i];
+    const f = L.match(/^(\s*)(`{3,}|~{3,})(.*)$/);
+    if (f) { const fenceStr = f[2]; const buf = []; i++;
+      while (i < lines.length && !lines[i].trim().startsWith(fenceStr)) buf.push(lines[i++]);
+      i++; html += `<pre><code>${esc(buf.join("\n"))}</code></pre>`; continue; }
+    const h = L.match(/^(#{1,6})\s+(.*)$/);
+    if (h) { const n = Math.min(h[1].length + 2, 6); html += `<h${n}>${inline(h[2])}</h${n}>`; i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(L)) { const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+      html += '<table class="md">' + rows.filter(r => !/^\s*\|[\s:|-]+\|\s*$/.test(r))
+        .map(r => "<tr>" + r.trim().slice(1, -1).split("|").map(c => `<td>${inline(c.trim())}</td>`).join("") + "</tr>").join("") + "</table>"; continue; }
+    if (/^\s*([-*+]|\d+\.)\s+/.test(L)) { const ordered = /^\s*\d+\./.test(L); const items = [];
+      while (i < lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*+]|\d+\.)\s+/, ""));
+      const tag = ordered ? "ol" : "ul"; html += `<${tag}>` + items.map(x => `<li>${inline(x)}</li>`).join("") + `</${tag}>`; continue; }
+    if (/^>\s?/.test(L)) { const q = []; while (i < lines.length && /^>\s?/.test(lines[i])) q.push(lines[i++].replace(/^>\s?/, ""));
+      html += `<blockquote>${md(q.join("\n"))}</blockquote>`; continue; }
+    if (!L.trim()) { i++; continue; }
+    const p = []; while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*(`{3,}|~{3,})|\s*([-*+]|\d+\.)\s|>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    if (!p.length) p.push(lines[i++]);
+    html += `<p>${p.map(inline).join("<br>")}</p>`;
+  }
+  return html;
+}
+
+/* ---------- Markdown export of one chat (for uploading to the new account) ---------- */
+function chatToMarkdown(c) {
+  const out = [`# ${c.title}`, "", `- Created: ${c.created_at}`, `- Last updated: ${c.updated_at}`];
+  if (c.project) out.push(`- Project: ${c.project}`);
+  out.push("", "---", "");
+  for (const m of c.messages) {
+    out.push(`### ${LABEL[m.sender] || m.sender}`, "");
+    for (const b of m.blocks) {
+      if (b.kind === "text" && b.text.trim()) out.push(b.text.trim(), "");
+      else if (b.kind === "tool_use") out.push(`Tool call: ${b.name}`, "```json", b.text, "```", "");
+    }
+    for (const a of m.attachments) out.push(`Attachment: ${a.name}`, a.content ? "```\n" + a.content + "\n```" : "", "");
+  }
+  return out.join("\n");
+}
+function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const slug = s => (s || "chat").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "chat";
+
+/* ---------- UI ---------- */
+function start(data) {
+  DATA = data;
+  for (const c of DATA.conversations) c._text = (c.title + "\n" + c.messages.map(m => m.blocks.map(b => b.text).join("\n")).join("\n")).toLowerCase();
+  $("#stats").textContent = `${DATA.conversations.length} chats · ${DATA.projects.length} projects`;
+  const sel = $("#proj"); sel.innerHTML = '<option value="">All chats</option>';
+  const names = [...new Set(DATA.conversations.map(c => c.project).filter(Boolean))].sort();
+  for (const n of names) sel.innerHTML += `<option value="${esc(n)}">${esc(n)}</option>`;
+  if (DATA.conversations.some(c => !c.project)) sel.innerHTML += '<option value="__none">Not in a project</option>';
+  if (DATA.memory) sel.innerHTML += '<option value="__memory">Saved memory</option>';
+  for (const p of DATA.projects) sel.innerHTML += `<option value="__p:${esc(p.uuid)}">Project info: ${esc(p.name)}</option>`;
+  refresh();
+  if (filtered.length) show(filtered[0]); else $("#main").innerHTML = "<p>No chats found in this export.</p>";
+}
+function refresh() {
+  const q = $("#q").value.trim().toLowerCase(), pv = $("#proj").value;
+  if (pv === "__memory") { $("#main").innerHTML = `<h2>Saved memory</h2><div class="msg"><div class="body">${md(DATA.memory)}</div></div>`; }
+  if (pv.startsWith("__p:")) return showProject(pv.slice(4));
+  filtered = DATA.conversations.filter(c =>
+    (!pv || pv === "__memory" || (pv === "__none" ? !c.project : c.project === pv)) &&
+    (!q || q.split(/\s+/).every(w => c._text.includes(w))));
+  $("#count").textContent = `${filtered.length} chat${filtered.length === 1 ? "" : "s"}`;
+  const list = $("#list"); list.innerHTML = "";
+  for (const c of filtered.slice(0, 2000)) {
+    const d = document.createElement("div"); d.className = "item" + (c === current ? " active" : "");
+    d.innerHTML = `<input type="checkbox" class="pick" ${SELECTED.has(c.uuid) ? "checked" : ""} title="Restore this chat in the new account" style="float:right">`
+      + `<div class="t">${esc(c.title)}</div><div class="m">${day(c.updated_at)} · ${c.messages.length} msgs${c.project ? " · " + esc(c.project) : ""}</div>`;
+    d.onclick = e => {
+      if (e.target.classList.contains("pick")) { e.target.checked ? SELECTED.add(c.uuid) : SELECTED.delete(c.uuid); updateSel(); return; }
+      show(c);
+    };
+    list.appendChild(d);
+  }
+}
+function show(c) {
+  current = c; refresh();
+  const q = $("#q").value.trim();
+  let html = `<h2>${esc(c.title)}</h2><div class="meta">Created ${esc(c.created_at)} · Updated ${esc(c.updated_at)}${c.project ? " · Project: " + esc(c.project) : ""}</div>
+    <div class="toolbar"><button id="dl">Download as .md</button><button id="cp">Copy as Markdown</button></div>`;
+  if (c.summary) html += `<div class="proj-box">${md(c.summary)}</div>`;
+  for (const m of c.messages) {
+    let body = "";
+    for (const b of m.blocks) {
+      if (b.kind === "text") body += md(b.text);
+      else if (b.kind === "thinking") body += `<details><summary>Thinking</summary>${md(b.text)}</details>`;
+      else if (b.kind === "tool_use") body += `<details><summary>Tool call: ${esc(b.name)}</summary><pre><code>${esc(b.text)}</code></pre></details>`;
+      else if (b.kind === "tool_result") body += `<details><summary>Tool result: ${esc(b.name)}</summary><pre><code>${esc(b.text.slice(0, 20000))}</code></pre></details>`;
+      else if (b.text) body += `<details><summary>${esc(b.kind)}</summary><pre><code>${esc(b.text)}</code></pre></details>`;
+    }
+    for (const a of m.attachments) body += `<details><summary>Attachment: ${esc(a.name)}</summary><pre><code>${esc(a.content || "(content not in export)")}</code></pre></details>`;
+    for (const f of m.files) body += `<p><i>File: ${esc(f)} (not included in exports)</i></p>`;
+    html += `<div class="msg ${esc(m.sender)}"><div class="who">${esc(LABEL[m.sender] || m.sender)}<span>${esc(m.created_at)}</span></div><div class="body">${body}</div></div>`;
+  }
+  const main = $("#main"); main.innerHTML = html; main.scrollTop = 0;
+  $("#dl").onclick = () => download(`${day(c.updated_at)}_${slug(c.title)}.md`, chatToMarkdown(c));
+  $("#cp").onclick = () => navigator.clipboard.writeText(chatToMarkdown(c)).then(() => { $("#cp").textContent = "Copied"; });
+  if (q) highlight(main, q.split(/\s+/));
+}
+function showProject(uuid) {
+  const p = DATA.projects.find(x => x.uuid === uuid); if (!p) return;
+  const chats = DATA.conversations.filter(c => c.project === p.name);
+  $("#main").innerHTML = `<h2>${esc(p.name)}</h2><div class="proj-box"><b>Instructions</b>${md(p.instructions || "*(none)*")}</div>
+    <h3>Knowledge files (${p.docs.length})</h3>` + p.docs.map(d => `<details><summary>${esc(d.filename)}</summary><pre><code>${esc(d.content)}</code></pre></details>`).join("")
+    + `<h3>Chats (${chats.length})</h3><ul>` + chats.map(c => `<li>${esc(c.title)} — ${day(c.updated_at)}</li>`).join("") + "</ul>";
+}
+function highlight(root, words) {
+  words = words.filter(w => w.length > 1).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!words.length) return;
+  const re = new RegExp(`(${words.join("|")})`, "gi"), probe = new RegExp(words.join("|"), "i"), nodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) if (probe.test(walker.currentNode.nodeValue)) nodes.push(walker.currentNode);
+  for (const n of nodes) {
+    const span = document.createElement("span");
+    span.innerHTML = esc(n.nodeValue).replace(re, "<mark>$1</mark>");
+    n.parentNode.replaceChild(span, n);
+  }
+  const first = root.querySelector("mark"); if (first) first.scrollIntoView({ block: "center" });
+}
+
+function updateSel() { $("#selcount").textContent = SELECTED.size; }
+$("#sel20").onclick = () => { SELECTED.clear(); DATA.conversations.filter(c => c.messages.length > 1).slice(0, 20).forEach(c => SELECTED.add(c.uuid)); updateSel(); refresh(); };
+$("#selnone").onclick = () => { SELECTED.clear(); updateSel(); refresh(); };
+$("#seldl").onclick = () => {
+  if (!SELECTED.size) return alert("Tick the chats you want to restore first.");
+  const lines = DATA.conversations.filter(c => SELECTED.has(c.uuid)).map(c => `${c.uuid}  # ${c.title}`);
+  download("ids.txt", lines.join("\n") + "\n");
+};
+$("#q").addEventListener("input", () => { refresh(); });
+$("#q").addEventListener("keydown", e => { if (e.key === "Enter" && filtered[0]) show(filtered[0]); });
+$("#proj").addEventListener("change", refresh);
+$("#file").addEventListener("change", e => e.target.files[0] && loadFile(e.target.files[0]));
+document.addEventListener("dragover", e => { e.preventDefault(); const d = $("#drop"); if (d) d.classList.add("over"); });
+document.addEventListener("dragleave", () => { const d = $("#drop"); if (d) d.classList.remove("over"); });
+document.addEventListener("drop", e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
+
+const embedded = JSON.parse(document.getElementById("archive-data").textContent);
+if (embedded) start(embedded);
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-migrate"
+version = "0.1.0"
+description = "Move your Claude chats, projects, memory and Claude Code history to a new account"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+api = ["anthropic>=0.40"]
+dev = ["pytest"]
+
+[project.scripts]
+claude-migrate = "claude_migrate.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+claude_migrate = ["viewer.html"]

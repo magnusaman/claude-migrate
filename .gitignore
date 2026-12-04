@@ -1,0 +1,17 @@
+__pycache__/
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+# Never commit personal exports or generated archives
+*.zip
+claude-migration/
+claude-archive/
+packs/
+memory/
+!src/claude_migrate/memory.py
+restore-kit/
+ids.txt
+assign.json
+summaries/
