@@ -126,11 +126,13 @@ def cmd_kit(a):
                 line = line.split("#", 1)[0].strip()
                 if line:
                     ids.append(line)
-        chats = select_chats(exp, last=a.last, ids=ids or None)
+        chats = select_chats(exp, last=a.last, ids=ids or None,
+                             exclude=a.exclude, exclude_pattern=a.exclude_pattern)
     extra = [Path(p).expanduser().read_text(encoding="utf-8") for p in (a.extra_memory or [])]
     out = _out(a.out, "restore-kit")
     plan = write_kit(exp, chats, out, chat_projects=_load_assign(a.assign), budget=a.budget,
-                     extra_memory=extra)
+                     extra_memory=extra, memory_exclude=a.memory_exclude,
+                     compact=a.compact, tail_chars=a.tail_chars)
     print(f"Restore kit in {out}: {len(plan['projects'])} projects, {len(plan['chats'])} chats"
           + (", memory" if plan["memory"] else "") + (f", {len(plan['routines'])} scheduled tasks" if plan["routines"] else ""))
     for c in plan["chats"]:
@@ -215,6 +217,13 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--ids-file", help="file with one chat id per line (e.g. from the viewer)")
         s.add_argument("--assign", help="JSON {chat_uuid: project_name} for chats that belong in a project")
         s.add_argument("--budget", type=int, default=120_000, help="max transcript characters per handoff")
+        s.add_argument("--exclude", nargs="*", help="chat ids, 8-char prefixes or exact titles to leave out")
+        s.add_argument("--exclude-pattern", help="regex: leave out chats whose title or text matches "
+                                                  "(e.g. a friend's name on a shared account)")
+        s.add_argument("--memory-exclude", help="regex: leave out memory files whose path or text matches")
+        s.add_argument("--compact", action="store_true",
+                       help="summarised chats get summary + last messages only (cheaper on Free/Pro limits)")
+        s.add_argument("--tail-chars", type=int, default=6000, help="size of the tail in --compact mode")
         s.add_argument("--extra-memory", nargs="*", help="files with memory written out by the old Claude")
         s.add_argument("--api", action="store_true", help="write handoff summaries with the Anthropic API")
         s.add_argument("--model", default=DEFAULT_MODEL)

@@ -80,15 +80,33 @@ def has_content(c: Conversation, min_chars: int = 40) -> bool:
     return False
 
 
+def _matches(c: Conversation, pattern: re.Pattern | None) -> bool:
+    if not pattern:
+        return False
+    if pattern.search(c.title):
+        return True
+    return any(pattern.search(b.get("text") or "") for m in c.messages for b in m.blocks)
+
+
 def select_chats(exp: Export, last: int = 20, ids: list[str] | None = None,
-                 min_messages: int = 2, skip_untitled_short: bool = True) -> list[Conversation]:
+                 min_messages: int = 2, skip_untitled_short: bool = True,
+                 exclude: list[str] | None = None, exclude_pattern: str | None = None) -> list[Conversation]:
+    """Pick chats to restore. `exclude` takes ids, 8-char prefixes or exact titles;
+    `exclude_pattern` is a regex matched against titles and message text (useful when
+    an account was shared and someone else's chats must stay behind)."""
+    skip = {x.strip() for x in (exclude or []) if x.strip()}
+    pat = re.compile(exclude_pattern, re.I) if exclude_pattern else None
+
+    def excluded(c: Conversation) -> bool:
+        return c.uuid in skip or c.uuid[:8] in skip or c.title in skip or _matches(c, pat)
+
     if ids:
         want = {i.strip() for i in ids if i.strip()}
         return [c for c in exp.conversations
-                if c.uuid in want or c.uuid[:8] in want or c.title in want]
+                if (c.uuid in want or c.uuid[:8] in want or c.title in want) and not excluded(c)]
     out = []
     for c in exp.conversations:
-        if len(c.messages) < min_messages or not has_content(c):
+        if len(c.messages) < min_messages or not has_content(c) or excluded(c):
             continue
         if skip_untitled_short and not c.name.strip() and len(c.messages) <= 2:
             continue
@@ -141,9 +159,32 @@ def build_handoff_transcript(c: Conversation, budget: int) -> tuple[str, bool]:
     return text, True
 
 
+def tail_transcript(c: Conversation, chars: int) -> str:
+    """Only the last messages, up to `chars` characters: for compact handoffs."""
+    msgs = ["**" + p for p in compact_chat(c).split("\n\n**")[1:]]
+    tail: list[str] = []
+    used = 0
+    for m in reversed(msgs):
+        m2 = _middle_cut(m, max(1500, chars // 4))
+        if used + len(m2) > chars and tail:
+            break
+        tail.insert(0, m2)
+        used += len(m2)
+    return "\n\n".join(tail)
+
+
 def write_kit(exp: Export, chats: list[Conversation], out_dir: str | Path,
               chat_projects: dict[str, str] | None = None, budget: int = 120_000,
-              max_words: int = 900, extra_memory: list[str] = ()) -> dict:
+              max_words: int = 900, extra_memory: list[str] = (),
+              memory_exclude: str | None = None, compact: bool = False,
+              tail_chars: int = 6000) -> dict:
+    """Build the kit.
+
+    memory_exclude: regex; memory files whose path or text matches are left out
+    (e.g. another person's details on a shared account).
+    compact: summarised chats get summary + the last messages only (about 10k
+    characters), which keeps each restored chat's first message cheap.
+    """
     """chat_projects maps chat uuid (or 8-char prefix) -> project name in the new account."""
     out = Path(out_dir).expanduser()
     out.mkdir(parents=True, exist_ok=True)
@@ -197,6 +238,8 @@ def write_kit(exp: Export, chats: list[Conversation], out_dir: str | Path,
         cdir.mkdir(parents=True, exist_ok=True)
         transcript, abridged = build_handoff_transcript(c, budget)
         saved = out / "summaries" / f"{c.uuid}.md"
+        if compact and saved.exists():
+            transcript, abridged = tail_transcript(c, tail_chars), True
         if saved.exists():
             summary, summarised = saved.read_text(encoding="utf-8").strip(), True
         elif abridged:
@@ -211,7 +254,8 @@ def write_kit(exp: Export, chats: list[Conversation], out_dir: str | Path,
             "- Thinking and long tool outputs are removed; `[document: …]` and `[file …]` mark "
             "uploads whose contents are not included.", "",
             "## Summary", "", summary, "",
-            "## Transcript", "", transcript, ""])
+            "## Transcript" if not (compact and saved.exists()) else "## The last messages before we stopped",
+            "", transcript, ""])
         (cdir / "HANDOFF.md").write_text(handoff, encoding="utf-8")
         title_date = day(c.updated_at)
         (cdir / "OPENING_MESSAGE.md").write_text(OPENING.format(title=c.title, date=title_date) + "\n",
@@ -234,11 +278,13 @@ def write_kit(exp: Export, chats: list[Conversation], out_dir: str | Path,
     mdir = out / "memory"
     mdir.mkdir(exist_ok=True)
     sections = []
-    acct = account_memory_files(exp)
+    mpat = re.compile(memory_exclude, re.I) if memory_exclude else None
+    acct = [f for f in account_memory_files(exp)
+            if not (mpat and (mpat.search(f["path"]) or mpat.search(f["content"])))]
     if acct:
         sections.append("## Memory files\n\n" + "\n\n".join(
             f"### {f['path']}\n\n{f['content'].strip()}" for f in acct))
-    elif exp.memory.strip():
+    elif exp.memory.strip() and not (mpat and mpat.search(exp.memory)):
         sections.append("## Saved memory\n\n" + exp.memory.strip())
     for j, t in enumerate(extra_memory, 1):
         if t.strip():

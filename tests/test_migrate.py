@@ -130,3 +130,26 @@ def test_protect_keeps_other_settings(tmp_path):
     r = cc.protect(tmp_path)
     data = json.loads((tmp_path / "settings.json").read_text())
     assert data == {"model": "opus", "cleanupPeriodDays": 99999} and r["backup"]
+
+
+def test_exclusion_and_memory_filter(export, tmp_path):
+    chats = select_chats(export, exclude_pattern=r"haiku|snow")
+    assert "Haiku" not in [c.title for c in chats]
+    chats = select_chats(export, exclude=["Trading bot"])
+    assert "Trading bot" not in [c.title for c in chats]
+    write_kit(export, chats, tmp_path / "kit", memory_exclude=r"Name: Test")
+    mem = tmp_path / "kit" / "memory" / "MEMORY_IMPORT.md"
+    assert not mem.exists() or "Name: Test" not in mem.read_text()
+
+
+def test_compact_handoff_uses_summary_and_tail(export, tmp_path):
+    chats = select_chats(export)
+    kit = tmp_path / "kit"
+    plan = write_kit(export, chats, kit, budget=20_000)
+    long = next(c for c in plan["chats"] if c["title"] == "Long chat")
+    insert_summary(kit, long["order"], "### Goal\nTest goal")
+    plan2 = write_kit(export, chats, kit, budget=20_000, compact=True, tail_chars=3000)
+    l2 = next(c for c in plan2["chats"] if c["title"] == "Long chat")
+    text = (kit / l2["handoff_file"]).read_text()
+    assert "Test goal" in text and "FINAL MESSAGE where we stopped" in text
+    assert len(text) < 8000
